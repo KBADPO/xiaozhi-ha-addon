@@ -1,0 +1,33 @@
+name: "Xiaozhi UA Server"
+version: "1.0.0"
+slug: "xiaozhi_ua_server"
+description: "Локальний україномовний сервер для голосового ШІ-помічника Xiaozhi ESP32"
+arch:
+  - amd64
+  - aarch64
+startup: services
+boot: auto
+host_network: true
+ingress: true
+ingress_port: 8000
+panel_icon: "mdi:robot-happy"
+panel_title: "ШІ Помічник"
+webui: "http://[HOST]:[PORT:8000]/"
+ports:
+  8000/tcp: 8000
+options:
+  gemini_api_key: ""
+  groq_api_key: ""
+  openai_api_key: ""
+  tts_voice: "uk-UA-OstapNeural"
+  system_prompt: ""
+  host_ip: ""
+  port: 8000
+schema:
+  gemini_api_key: str?
+  groq_api_key: str?
+  openai_api_key: str?
+  tts_voice: str?
+  system_prompt: str?
+  host_ip: str?
+  port: port
