@@ -1,5 +1,5 @@
 name: "Xiaozhi UA Server"
-version: "1.0.0"
+version: "1.0.1"
 slug: "xiaozhi_ua_server"
 description: "Локальний україномовний сервер для голосового ШІ-помічника Xiaozhi ESP32"
 arch:
