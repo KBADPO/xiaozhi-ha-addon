@@ -2,6 +2,8 @@
 
 Готовий локальний додаток (Add-on) для **Home Assistant OS / Supervised** без окремих LXC-контейнерів.
 
+* **Кастомна прошивка для плати:** [KBADPO/xiaozhi-esp32](https://github.com/KBADPO/xiaozhi-esp32)
+
 ## 📦 Як встановити на Home Assistant
 
 1. Скопіюйте всю папку **`xiaozhi_ua_server`** у директорію **`/addons/`** на вашому сервері Home Assistant (через Samba Share, Studio Code Server або SCP — щоб вийшов шлях `/addons/xiaozhi_ua_server/config.yaml`).
@@ -43,6 +45,8 @@
 ## 🇬🇧 English Guide
 
 Lightweight local AI voice assistant server for **Xiaozhi ESP32** (`Waveshare ESP32-S3-Touch-LCD-1.83`, etc.) running as a **Home Assistant Local Add-on** with sidebar (**Ingress**) support, conversation history, screen/power controls, and EdgeTTS voice customization.
+
+* **Custom ESP32 Firmware:** [KBADPO/xiaozhi-esp32](https://github.com/KBADPO/xiaozhi-esp32)
 
 ### Installation
 1. Copy the **`xiaozhi_ua_server`** folder to **`/addons/`** on your Home Assistant server (`/addons/xiaozhi_ua_server/config.yaml`).

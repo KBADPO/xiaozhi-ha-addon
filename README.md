@@ -2,6 +2,8 @@
 
 Локальний україномовний (і багатомовний) ШІ-сервер для голосового помічника **Xiaozhi ESP32** (`Waveshare ESP32-S3-Touch-LCD-1.83` та сумісні плати) із панеллю керування у боковому меню Home Assistant (**Ingress**).
 
+* **Кастомна прошивка для плати:** [KBADPO/xiaozhi-esp32](https://github.com/KBADPO/xiaozhi-esp32)
+
 ## 🚀 Встановлення з GitHub у Home Assistant
 1. У Home Assistant відкрийте: **Налаштування → Додатки → Магазин додатків → ⋮ (справа вгорі) → Репозиторії (Repositories)**.
 2. Додайте це посилання:
@@ -15,6 +17,8 @@
 ---
 
 ## 🇬🇧 Quick Install (Home Assistant)
+* **Custom ESP32 Firmware:** [KBADPO/xiaozhi-esp32](https://github.com/KBADPO/xiaozhi-esp32)
+
 1. Go to **Settings → Add-ons → Add-on Store → ⋮ → Repositories**.
 2. Add: `https://github.com/KBADPO/xiaozhi-ha-addon`
 3. Install **Xiaozhi UA Server**, set your **`gemini_api_key`** in **Configuration**, start the add-on, and enable **Show in sidebar**.
