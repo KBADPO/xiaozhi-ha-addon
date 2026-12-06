@@ -24,12 +24,10 @@ if OPTIONS_PATH.exists():
         os.environ["XIAOZHI_PORT"] = str(opts["port"])
 
 os.environ["XIAOZHI_DATA_DIR"] = "/data"
+os.environ["XIAOZHI_DEFAULT_PROMPT_FILE"] = "/app/system_prompt.txt"
 if OPTIONS_PATH.exists() and opts.get("system_prompt", "").strip():
     custom_prompt = DATA_DIR / "custom_prompt.txt"
     custom_prompt.write_text(opts["system_prompt"].strip(), encoding="utf-8")
-    os.environ["XIAOZHI_PROMPT_FILE"] = str(custom_prompt)
-else:
-    os.environ["XIAOZHI_PROMPT_FILE"] = "/app/system_prompt.txt"
 
 default_settings = Path("/app/device_settings.json")
 target_settings = DATA_DIR / "device_settings.json"

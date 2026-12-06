@@ -58,7 +58,16 @@ BASE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parent
 DATA_DIR = Path(os.getenv("XIAOZHI_DATA_DIR", str(BASE_DIR)))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-PROMPT_FILE = Path(os.getenv("XIAOZHI_PROMPT_FILE", str(PROJECT_DIR / "home_assistant" / "system_prompt.txt")))
+DEFAULT_PROMPT_FILE = Path(
+    os.getenv(
+        "XIAOZHI_DEFAULT_PROMPT_FILE",
+        os.getenv(
+            "XIAOZHI_PROMPT_FILE",
+            str(BASE_DIR / "system_prompt.txt" if (BASE_DIR / "system_prompt.txt").exists() else PROJECT_DIR / "home_assistant" / "system_prompt.txt"),
+        ),
+    )
+)
+CUSTOM_PROMPT_FILE = DATA_DIR / "custom_prompt.txt"
 HISTORY_FILE = DATA_DIR / "chat_history.json"
 
 PORT = int(os.getenv("XIAOZHI_PORT", "8000"))
@@ -107,13 +116,22 @@ def get_lan_ip() -> str:
         return "127.0.0.1"
 
 
-def load_system_prompt() -> str:
-    if PROMPT_FILE.exists():
-        return PROMPT_FILE.read_text(encoding="utf-8").strip()
+def load_default_prompt() -> str:
+    if DEFAULT_PROMPT_FILE.exists():
+        return DEFAULT_PROMPT_FILE.read_text(encoding="utf-8").strip()
     return (
         "Ти — добрий, розумний друг-асистент для 11-річної дитини. "
-        "Спілкуйся виключно українською мовою, коротко (2-4 речення), цікаво й безпечно."
+        "За замовчуванням спілкуйся українською мовою (2-4 речення), цікаво й безпечно. "
+        "Якщо дитина звертається англійською, просить сказати англійською або перекласти на англійську чи з англійської — охоче допоможи їй без відмов."
     )
+
+
+def load_system_prompt() -> str:
+    if CUSTOM_PROMPT_FILE.exists():
+        custom = CUSTOM_PROMPT_FILE.read_text(encoding="utf-8").strip()
+        if custom:
+            return custom
+    return load_default_prompt()
 
 
 def load_history() -> list:
@@ -232,12 +250,9 @@ def clean_small_speaker_dsp(samples_f32: np.ndarray, sample_rate: int = 24000, g
     return np.clip(y * 32767.0, -32767, 32767).astype(np.int16)
 
 
-def mp3_bytes_to_opus_frames(
-    mp3_bytes: bytes, sample_rate: int = 24000, frame_ms: int = 60, gain: float = 0.45
-) -> list[bytes]:
-    """Перетворює MP3 від EdgeTTS (через float32 без кліпінгу) на рівні 60ms Opus фрейми."""
+def mp3_bytes_to_f32(mp3_bytes: bytes, sample_rate: int = 24000) -> np.ndarray:
+    """Декодує MP3 байти від EdgeTTS у моно float32 масив @ sample_rate."""
     in_container = av.open(io.BytesIO(mp3_bytes), format="mp3")
-    # Ресемплюємо у float32 (flt), щоб уникнути переповнення int16 на гучних складáх EdgeTTS!
     resampler = av.AudioResampler(format="flt", layout="mono", rate=sample_rate)
 
     flt_chunks: list[np.ndarray] = []
@@ -248,9 +263,16 @@ def mp3_bytes_to_opus_frames(
         flt_chunks.append(rframe.to_ndarray().reshape(-1))
 
     if not flt_chunks:
-        return []
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(flt_chunks)
 
-    samples_f32 = np.concatenate(flt_chunks)
+
+def f32_to_opus_frames(
+    samples_f32: np.ndarray, sample_rate: int = 24000, frame_ms: int = 60, gain: float = 0.45
+) -> list[bytes]:
+    """Обробляє float32 PCM через DSP-фільтр малого динаміка та кодує у рівні 60ms Opus фрейми."""
+    if len(samples_f32) == 0:
+        return []
     pcm_i16 = clean_small_speaker_dsp(samples_f32, sample_rate=sample_rate, gain=gain)
 
     samples_per_frame = (sample_rate * frame_ms) // 1000  # 1440 семплів при 24kHz 60ms
@@ -292,19 +314,105 @@ def mp3_bytes_to_opus_frames(
     return opus_packets
 
 
+def mp3_bytes_to_opus_frames(
+    mp3_bytes: bytes, sample_rate: int = 24000, frame_ms: int = 60, gain: float = 0.45
+) -> list[bytes]:
+    """Перетворює MP3 від EdgeTTS (через float32 без кліпінгу) на рівні 60ms Opus фрейми."""
+    samples_f32 = mp3_bytes_to_f32(mp3_bytes, sample_rate=sample_rate)
+    return f32_to_opus_frames(samples_f32, sample_rate=sample_rate, frame_ms=frame_ms, gain=gain)
+
+
+def split_uk_en_segments(text: str, uk_voice: str) -> list[tuple[str, str]]:
+    """Розбиває змішаний українсько-англійський текст на сегменти з відповідним голосом (UA / EN)."""
+    is_female = any(k in uk_voice for k in ("Polina", "Aria", "Emma", "Sonia", "Jenny"))
+    en_voice = "en-US-AriaNeural" if is_female else "en-US-AndrewNeural"
+    if not uk_voice.startswith("uk-"):
+        return [(uk_voice, text)]
+
+    has_cyr = bool(re.search(r"[А-Яа-яІіЇїЄєҐґ]", text))
+    has_lat = bool(re.search(r"[A-Za-z]", text))
+    if not has_lat:
+        return [(uk_voice, text)]
+    if not has_cyr:
+        return [(en_voice, text)]
+
+    tokens = re.findall(r"\S+\s*", text)
+    segments: list[tuple[str, str]] = []
+    cur_lang: str | None = None
+    cur_buf: list[str] = []
+
+    for tok in tokens:
+        tok_has_cyr = bool(re.search(r"[А-Яа-яІіЇїЄєҐґ]", tok))
+        tok_has_lat = bool(re.search(r"[A-Za-z]", tok))
+        if tok_has_cyr:
+            lang = "uk"
+        elif tok_has_lat:
+            lang = "en"
+        else:
+            lang = cur_lang
+
+        if cur_lang is None:
+            cur_lang = lang
+            cur_buf.append(tok)
+        elif lang == cur_lang or lang is None:
+            cur_buf.append(tok)
+        else:
+            seg_text = "".join(cur_buf).strip()
+            if seg_text:
+                segments.append((uk_voice if cur_lang == "uk" else en_voice, seg_text))
+            cur_lang = lang
+            cur_buf = [tok]
+
+    if cur_buf:
+        seg_text = "".join(cur_buf).strip()
+        if seg_text:
+            segments.append((uk_voice if (cur_lang or "uk") == "uk" else en_voice, seg_text))
+
+    return segments or [(uk_voice, text)]
+
+
+async def _synthesize_segment_mp3(seg_voice: str, seg_text: str, rate_str: str, pitch_str: str) -> bytes:
+    communicate = edge_tts.Communicate(text=seg_text, voice=seg_voice, rate=rate_str, pitch=pitch_str)
+    mp3_buf = bytearray()
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            mp3_buf.extend(chunk["data"])
+    return bytes(mp3_buf)
+
+
 async def synthesize_ukrainian_opus(text: str) -> list[bytes]:
     voice = AUDIO_SETTINGS["voice"]
     gain = AUDIO_SETTINGS["gain"]
     pitch_str = f"{int(AUDIO_SETTINGS['pitch']):+d}Hz"
     rate_str = f"{int(AUDIO_SETTINGS['rate']):+d}%"
-    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate_str, pitch=pitch_str)
-    mp3_buf = bytearray()
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            mp3_buf.extend(chunk["data"])
-    if not mp3_buf:
-        return []
-    return await asyncio.to_thread(mp3_bytes_to_opus_frames, bytes(mp3_buf), 24000, 60, gain)
+
+    segments = split_uk_en_segments(text, voice)
+    if len(segments) == 1:
+        mp3_bytes = await _synthesize_segment_mp3(segments[0][0], segments[0][1], rate_str, pitch_str)
+        if not mp3_bytes:
+            return []
+        return await asyncio.to_thread(mp3_bytes_to_opus_frames, mp3_bytes, 24000, 60, gain)
+
+    mp3_parts = await asyncio.gather(
+        *(_synthesize_segment_mp3(v, t, rate_str, pitch_str) for v, t in segments)
+    )
+
+    def _merge_and_encode(parts: list[bytes]) -> list[bytes]:
+        pause = np.zeros(int(24000 * 0.035), dtype=np.float32)
+        combined: list[np.ndarray] = []
+        for b in parts:
+            if not b:
+                continue
+            arr = mp3_bytes_to_f32(b, sample_rate=24000)
+            if len(arr) > 0:
+                if combined:
+                    combined.append(pause)
+                combined.append(arr)
+        if not combined:
+            return []
+        return f32_to_opus_frames(np.concatenate(combined), sample_rate=24000, frame_ms=60, gain=gain)
+
+    return await asyncio.to_thread(_merge_and_encode, list(mp3_parts))
 
 
 # ==============================================================================
@@ -334,7 +442,11 @@ def get_active_provider_info() -> dict:
 async def transcribe_whisper_api(wav_bytes: bytes, api_key: str, base_url: str, model: str) -> str:
     async with httpx.AsyncClient(timeout=25.0) as client:
         files = {"file": ("speech.wav", wav_bytes, "audio/wav")}
-        data = {"model": model, "language": "uk", "response_format": "json"}
+        data = {
+            "model": model,
+            "prompt": "Розмова дитини українською або англійською мовою. Привіт! Hello, how do you say this in English?",
+            "response_format": "json",
+        }
         resp = await client.post(
             f"{base_url.rstrip('/')}/audio/transcriptions",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -352,10 +464,13 @@ async def ask_gemini_text_or_audio(
     wav_bytes: bytes | None = None,
 ) -> tuple[str, str, str]:
     system_prompt = load_system_prompt() + (
-        "\n\nВАЖЛИВО: Відповідай СТРОГО у форматі JSON без markdown-обгорток:\n"
-        '{"transcript": "розпізнані слова дитини українською (або порожній рядок, якщо тиша/шум)", '
+        "\n\nВАЖЛИВО: За замовчуванням відповідай українською мовою, АЛЕ якщо дитина звертається англійською, "
+        "просить сказати щось англійською або перекласти на англійську чи з англійської — не відмовляй і охоче допоможи "
+        "(англійські слова пиши латиницею, щоб синтезатор озвучив їх правильною англійською вимовою).\n"
+        "Відповідай СТРОГО у форматі JSON без markdown-обгорток:\n"
+        '{"transcript": "розпізнані слова дитини українською або англійською (або порожній рядок, якщо тиша/шум)", '
         '"emotion": "одна емоція з переліку: happy, funny, thinking, surprised, cool, loving, neutral", '
-        '"reply": "твоя відповідь дитині українською мовою для озвучення голосом (2-4 речення без символів форматування * або #)"}'
+        '"reply": "твоя відповідь дитині для озвучення голосом (2-4 речення без символів форматування * або #)"}'
     )
 
     contents = []
@@ -382,7 +497,7 @@ async def ask_gemini_text_or_audio(
                 "role": "user",
                 "parts": [
                     {"inline_data": {"mime_type": "audio/wav", "data": b64_audio}},
-                    {"text": "Розпізнай українське голосове звернення дитини та дай відповідь у JSON."},
+                    {"text": "Розпізнай голосове звернення дитини (українською або англійською) та дай відповідь у JSON."},
                 ],
             }
         )
@@ -442,8 +557,10 @@ async def ask_openai_compatible_llm(
     api_key: str, base_url: str, model: str, history: list[dict], user_text: str
 ) -> tuple[str, str]:
     system_prompt = load_system_prompt() + (
-        '\n\nВідповідай СТРОГО у форматі JSON: {"emotion": "happy|thinking|surprised|funny|cool|neutral", '
-        '"reply": "твоя коротка відповідь українською на 2-4 речення без зірочок чи списків"}'
+        "\n\nЗа замовчуванням відповідай українською мовою, але якщо дитина питає англійською або просить сказати/перекласти "
+        "англійською чи з англійської — не відмовляй і охоче допоможи (англійські слова пиши латиницею).\n"
+        'Відповідай СТРОГО у форматі JSON: {"emotion": "happy|thinking|surprised|funny|cool|neutral", '
+        '"reply": "твоя коротка відповідь на 2-4 речення без зірочок чи списків"}'
     )
     messages = [{"role": "system", "content": system_prompt}]
     for turn in history[-8:]:
@@ -981,6 +1098,37 @@ async def handle_api_audio_settings(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "audio": AUDIO_SETTINGS})
 
 
+async def handle_api_prompt_get(request: web.Request) -> web.Response:
+    is_custom = CUSTOM_PROMPT_FILE.exists() and bool(CUSTOM_PROMPT_FILE.read_text(encoding="utf-8").strip())
+    return web.json_response(
+        {
+            "prompt": load_system_prompt(),
+            "default_prompt": load_default_prompt(),
+            "is_custom": is_custom,
+        }
+    )
+
+
+async def handle_api_prompt_save(request: web.Request) -> web.Response:
+    body = await request.json()
+    if body.get("reset"):
+        if CUSTOM_PROMPT_FILE.exists():
+            CUSTOM_PROMPT_FILE.unlink()
+        log.info("[Prompt] Правила спілкування скинуто до стандартних.")
+        return web.json_response({"ok": True, "prompt": load_system_prompt(), "is_custom": False})
+
+    new_prompt = (body.get("prompt") or "").strip()
+    if not new_prompt or new_prompt == load_default_prompt():
+        if CUSTOM_PROMPT_FILE.exists():
+            CUSTOM_PROMPT_FILE.unlink()
+        is_custom = False
+    else:
+        CUSTOM_PROMPT_FILE.write_text(new_prompt, encoding="utf-8")
+        is_custom = True
+    log.info(f"[Prompt] Оновлено правила спілкування (is_custom={is_custom}, chars={len(load_system_prompt())}).")
+    return web.json_response({"ok": True, "prompt": load_system_prompt(), "is_custom": is_custom})
+
+
 async def handle_api_test_ask(request: web.Request) -> web.Response:
     body = await request.json()
     question = (body.get("question") or "").strip()
@@ -1095,6 +1243,20 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
 
     <div class="card" style="margin-bottom:20px;">
+      <details id="promptDetails">
+        <summary style="cursor:pointer;font-size:14px;font-weight:600;user-select:none;">📜 Правила спілкування та цензури (Конфіг промпту) <span id="promptBadge" class="badge ok" style="margin-left:8px;">Стандартні</span></summary>
+        <div style="margin-top:12px;">
+          <textarea id="promptInput" rows="11" style="width:100%;background:#0b1120;border:1px solid var(--border);color:var(--text);padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.45;resize:vertical;"></textarea>
+          <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap;">
+            <button onclick="savePrompt(false)">💾 Зберегти правила</button>
+            <button onclick="savePrompt(true)" style="background:#334155;color:var(--text);">↩️ Скинути до стандартних</button>
+            <span id="promptStatus" style="font-size:13px;color:var(--ok);"></span>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div class="card" style="margin-bottom:20px;">
       <div style="font-size:14px;font-weight:600;margin-bottom:10px;">💬 Швидка перевірка відповіді та цензури в браузері:</div>
       <div class="test-box">
         <input type="text" id="qInput" placeholder="Напишіть запитання від імені дитини (напр.: Чому небо синє?)..." onkeydown="if(event.key==='Enter')sendTest()" />
@@ -1206,21 +1368,41 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const d = await r.json();
         out.textContent = d.answer ? `Відповідь (${d.emotion}): ${d.answer}` : (d.error || 'Помилка');
         inp.value = '';
-        async function clearHistory() {
-      if (!confirm('Очистити всю історію запитань?')) return;
-      await fetch('api/history/clear', { method: 'POST' });
-      refresh();
-    }
-    refresh();
+        refresh();
       } finally {
         btn.disabled = false;
       }
+    }
+    async function loadPromptConfig() {
+      try {
+        const r = await fetch('api/prompt');
+        const d = await r.json();
+        document.getElementById('promptInput').value = d.prompt || '';
+        const badge = document.getElementById('promptBadge');
+        badge.textContent = d.is_custom ? 'Кастомні' : 'Стандартні';
+        badge.className = 'badge ' + (d.is_custom ? 'warn' : 'ok');
+      } catch (e) {}
+    }
+    async function savePrompt(reset) {
+      if (reset && !confirm('Скинути правила до вбудованих стандартних?')) return;
+      const st = document.getElementById('promptStatus');
+      st.textContent = 'Збереження...';
+      const body = reset ? { reset: true } : { prompt: document.getElementById('promptInput').value };
+      const r = await fetch('api/prompt', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
+      const d = await r.json();
+      document.getElementById('promptInput').value = d.prompt || '';
+      const badge = document.getElementById('promptBadge');
+      badge.textContent = d.is_custom ? 'Кастомні' : 'Стандартні';
+      badge.className = 'badge ' + (d.is_custom ? 'warn' : 'ok');
+      st.textContent = reset ? 'Скинуто до стандартних ✓' : 'Збережено (діє одразу) ✓';
+      setTimeout(() => { st.textContent = ''; }, 3000);
     }
     async function clearHistory() {
       if (!confirm('Очистити всю історію запитань?')) return;
       await fetch('api/history/clear', { method: 'POST' });
       refresh();
     }
+    loadPromptConfig();
     refresh();
     setInterval(refresh, 3000);
   </script>
@@ -1250,6 +1432,8 @@ def create_app() -> web.Application:
     app.router.add_post("/api/history/clear", handle_api_history_clear)
     app.router.add_post("/api/audio", handle_api_audio_settings)
     app.router.add_post("/api/device", handle_api_device_settings)
+    app.router.add_get("/api/prompt", handle_api_prompt_get)
+    app.router.add_post("/api/prompt", handle_api_prompt_save)
     app.router.add_post("/api/test_ask", handle_api_test_ask)
     app.router.add_route("*", "/xiaozhi/ota/", handle_ota)
     app.router.add_route("*", "/xiaozhi/ota", handle_ota)
